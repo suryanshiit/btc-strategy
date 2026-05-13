@@ -1,0 +1,87 @@
+name: Run Strategy & Deploy
+
+on:
+  schedule:
+    - cron: "0 * * * *"   # every hour, on the hour
+  workflow_dispatch:       # allow manual trigger from GitHub UI
+  push:
+    branches: [main]       # also run on every push (good for first-time setup)
+
+permissions:
+  contents: write          # needed to commit results.json back to the repo
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  # ── Job 1: Run Python strategy ──────────────────────────────────────────────
+  run-strategy:
+    name: Fetch Data & Generate results.json
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "requirements.txt"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Create virtual env & Install dependencies
+        run: |
+          uv venv
+          uv pip install -r requirements.txt
+
+      - name: Run trading strategy
+        env:
+          BINANCE_API_KEY:    ${{ secrets.BINANCE_API_KEY }}
+          BINANCE_API_SECRET: ${{ secrets.BINANCE_API_SECRET }}
+        # uv run automatically detects the local .venv and uses it
+        run: uv run python strategy.py
+
+      - name: Commit updated results.json
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/results.json
+          # Only commit if there are actual changes
+          git diff --cached --quiet || git commit -m "chore: update results.json [$(date -u '+%Y-%m-%dT%H:%M:%SZ')]"
+          git push
+
+  # ── Job 2: Deploy frontend to GitHub Pages ──────────────────────────────────
+  deploy-pages:
+    name: Deploy to GitHub Pages
+    needs: run-strategy        # only deploy after data is fresh
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main            # get the latest commit (with updated results.json)
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "./frontend"   # deploy only the frontend folder
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

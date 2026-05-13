@@ -1,0 +1,5 @@
+numpy>=1.26
+pandas>=2.2
+scikit-learn>=1.4
+imbalanced-learn>=0.12
+python-binance>=1.0.19

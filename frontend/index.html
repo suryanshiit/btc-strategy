@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BTC MLP Strategy Monitor</title>
+
+  <!-- Tailwind CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Chart.js CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+
+  <style>
+    body { background: #0f172a; font-family: 'Inter', system-ui, sans-serif; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; }
+    .metric-up   { color: #34d399; }
+    .metric-down { color: #f87171; }
+    .badge-buy   { background:#064e3b; color:#34d399; }
+    .badge-sell  { background:#4c0519; color:#f87171; }
+    .badge-hold  { background:#1e3a5f; color:#60a5fa; }
+    .pulse { animation: pulse 2s infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+  </style>
+</head>
+
+<body class="min-h-screen text-slate-100 p-4 md:p-8">
+
+  <!-- ── Header ─────────────────────────────────────────────────────────── -->
+  <header class="mb-8">
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+      <div>
+        <h1 class="text-2xl md:text-3xl font-bold text-white tracking-tight">
+          ₿ BTC/USDT Live Strategy Monitor
+        </h1>
+        <p class="text-slate-400 text-sm mt-1">
+          MLP Classifier + Monte Carlo Simulation &nbsp;|&nbsp;
+          Auto-updates every hour via GitHub Actions
+        </p>
+      </div>
+      <div class="text-right">
+        <div id="updated-at" class="text-xs text-slate-500">Loading…</div>
+        <div class="flex items-center gap-1 justify-end mt-1">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 pulse inline-block"></span>
+          <span class="text-emerald-400 text-xs font-medium">Live Pipeline</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ── Metric Cards ───────────────────────────────────────────────────── -->
+  <section class="grid grid-cols-2 md:grid-cols-5 gap-4 mb-8" id="metrics-row">
+    <!-- filled by JS -->
+  </section>
+
+  <!-- ── Charts ────────────────────────────────────────────────────────── -->
+  <div class="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-8">
+
+    <!-- Equity Curve -->
+    <div class="card p-5">
+      <h2 class="text-sm font-semibold text-slate-300 mb-4 uppercase tracking-widest">
+        Equity Curve vs BTC Benchmark
+      </h2>
+      <canvas id="equityChart" height="220"></canvas>
+    </div>
+
+    <!-- Monte Carlo Fan -->
+    <div class="card p-5">
+      <h2 class="text-sm font-semibold text-slate-300 mb-4 uppercase tracking-widest">
+        Monte Carlo Simulation
+      </h2>
+      <canvas id="mcChart" height="220"></canvas>
+    </div>
+
+  </div>
+
+  <!-- ── Best Scheme Params + Signal Log ──────────────────────────────── -->
+  <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+
+    <!-- Best params -->
+    <div class="card p-5 md:col-span-1">
+      <h2 class="text-sm font-semibold text-slate-300 mb-4 uppercase tracking-widest">
+        Best Scheme Parameters
+      </h2>
+      <div id="params-table" class="space-y-3 text-sm"></div>
+    </div>
+
+    <!-- Signal Log -->
+    <div class="card p-5 md:col-span-2 overflow-auto">
+      <h2 class="text-sm font-semibold text-slate-300 mb-4 uppercase tracking-widest">
+        Recent Signals (latest 20)
+      </h2>
+      <table class="w-full text-sm">
+        <thead>
+          <tr class="text-slate-500 text-xs uppercase border-b border-slate-700">
+            <th class="text-left pb-2">Timestamp</th>
+            <th class="text-right pb-2">BTC Price</th>
+            <th class="text-right pb-2">Signal</th>
+          </tr>
+        </thead>
+        <tbody id="signals-body" class="divide-y divide-slate-800"></tbody>
+      </table>
+    </div>
+
+  </div>
+
+  <!-- ── Architecture Note ──────────────────────────────────────────────── -->
+  <footer class="card p-5 mb-4">
+    <h2 class="text-sm font-semibold text-slate-300 mb-3 uppercase tracking-widest">
+      System Architecture
+    </h2>
+    <div class="flex flex-wrap gap-3 items-center text-xs text-slate-400">
+      <span class="bg-slate-700 px-3 py-1 rounded-full">Binance API (OHLCV)</span>
+      <span>→</span>
+      <span class="bg-slate-700 px-3 py-1 rounded-full">Python (MLP + Monte Carlo)</span>
+      <span>→</span>
+      <span class="bg-slate-700 px-3 py-1 rounded-full">GitHub Actions (hourly cron)</span>
+      <span>→</span>
+      <span class="bg-slate-700 px-3 py-1 rounded-full">results.json (auto-committed)</span>
+      <span>→</span>
+      <span class="bg-emerald-700 px-3 py-1 rounded-full text-emerald-100">GitHub Pages (this page)</span>
+    </div>
+    <p class="text-slate-600 text-xs mt-3">
+      No paid backend. CI/CD pipeline replaces a persistent server.
+      Strategy: MLP Classifier with Random UnderSampler to handle class imbalance.
+      Labels generated by a forward-looking return threshold algorithm (a, b percentiles).
+    </p>
+  </footer>
+
+  <!-- ── JS ────────────────────────────────────────────────────────────── -->
+  <script>
+    // Works when served from project root (local) AND on GitHub Pages
+    const DATA_URL = window.location.pathname.includes("/frontend/")
+      ? "../data/results.json"   // GitHub Pages: /frontend/ in path
+      : "data/results.json";     // Local: served from project root
+
+    // ── Helpers ─────────────────────────────────────────────────────────
+    const fmt  = (n, d=2) => n == null ? "N/A" : Number(n).toFixed(d);
+    const fmtK = (n) => n == null ? "N/A" : "$" + Number(n).toLocaleString("en-US", {maximumFractionDigits:0});
+
+    function metricCard(label, value, sub="", colorClass="text-white") {
+      return `
+        <div class="card p-4">
+          <div class="text-xs text-slate-500 uppercase tracking-widest mb-1">${label}</div>
+          <div class="text-xl font-bold ${colorClass}">${value}</div>
+          ${sub ? `<div class="text-xs text-slate-500 mt-1">${sub}</div>` : ""}
+        </div>`;
+    }
+
+    function signalBadge(signal) {
+      const cls = signal === "Buy" ? "badge-buy" : signal === "Sell" ? "badge-sell" : "badge-hold";
+      return `<span class="px-2 py-0.5 rounded text-xs font-semibold ${cls}">${signal}</span>`;
+    }
+
+    // ── Charts ──────────────────────────────────────────────────────────
+    const chartDefaults = {
+      responsive: true,
+      plugins: { legend: { labels: { color: "#94a3b8", font: { size: 11 } } } },
+      scales: {
+        x: { display: false },
+        y: { ticks: { color: "#94a3b8", font: { size: 11 } }, grid: { color: "#1e293b" } }
+      }
+    };
+
+    function buildEquityChart(equity, benchmark) {
+      const labels = equity.map((_, i) => i);
+      new Chart(document.getElementById("equityChart"), {
+        type: "line",
+        data: {
+          labels,
+          datasets: [
+            {
+              label: "MLP Strategy",
+              data: equity,
+              borderColor: "#34d399",
+              backgroundColor: "rgba(52,211,153,0.08)",
+              borderWidth: 2,
+              pointRadius: 0,
+              fill: true,
+              tension: 0.3,
+            },
+            {
+              label: "BTC Hold",
+              data: benchmark,
+              borderColor: "#60a5fa",
+              backgroundColor: "rgba(96,165,250,0.05)",
+              borderWidth: 1.5,
+              pointRadius: 0,
+              fill: true,
+              tension: 0.3,
+              borderDash: [4,4],
+            },
+          ]
+        },
+        options: { ...chartDefaults }
+      });
+    }
+
+    function buildMCChart(mc) {
+      const runs = mc.runs || [];
+      // Build a bar histogram of net profits across runs
+      const labels = runs.map((_, i) => `Run ${i+1}`);
+      new Chart(document.getElementById("mcChart"), {
+        type: "bar",
+        data: {
+          labels,
+          datasets: [
+            {
+              label: "Net Profit per Simulation",
+              data: runs,
+              backgroundColor: runs.map(v =>
+                v >= 0 ? "rgba(52,211,153,0.6)" : "rgba(248,113,113,0.6)"
+              ),
+              borderWidth: 0,
+            },
+          ]
+        },
+        options: {
+          ...chartDefaults,
+          scales: {
+            x: { display: false },
+            y: {
+              ticks: { color: "#94a3b8", font: { size: 11 },
+                callback: v => "$" + Number(v).toLocaleString() },
+              grid: { color: "#1e293b" }
+            }
+          },
+          plugins: {
+            ...chartDefaults.plugins,
+            annotation: {},
+          }
+        }
+      });
+    }
+
+    // ── Render ──────────────────────────────────────────────────────────
+    async function load() {
+      let data;
+      try {
+        const res = await fetch(DATA_URL);
+        if (!res.ok) throw new Error(res.statusText);
+        data = await res.json();
+      } catch(e) {
+        document.getElementById("updated-at").textContent =
+          "⚠️ Could not load results.json — run the strategy first.";
+        console.error(e);
+        return;
+      }
+
+      const { meta, params, metrics, equity_curve, btc_benchmark, monte_carlo, recent_signals } = data;
+
+      // Header timestamp
+      document.getElementById("updated-at").textContent =
+        "Last updated: " + new Date(meta.updated_at).toLocaleString();
+
+      // Metric cards
+      const sharpeColor  = metrics.sharpe_ratio  >= 1 ? "metric-up" : metrics.sharpe_ratio >= 0 ? "text-yellow-400" : "metric-down";
+      const profitColor  = metrics.net_profit    >= 0 ? "metric-up" : "metric-down";
+      const drawdownColor = "metric-down";
+
+      document.getElementById("metrics-row").innerHTML = [
+        metricCard("Sharpe Ratio",   fmt(metrics.sharpe_ratio, 3),  "≥ 1 is good",     sharpeColor),
+        metricCard("Sortino Ratio",  fmt(metrics.sortino_ratio, 3), "downside-adj",     sharpeColor),
+        metricCard("Win Rate",       fmt(metrics.win_rate, 1) + "%","% Buy signals",    "text-white"),
+        metricCard("Net Profit",     fmtK(metrics.net_profit),      "on $10,000 base",  profitColor),
+        metricCard("Max Drawdown",   fmt(metrics.max_drawdown*100,2)+"%", "lower is better", drawdownColor),
+      ].join("");
+
+      // Charts
+      buildEquityChart(equity_curve, btc_benchmark);
+      buildMCChart(monte_carlo);
+
+      // Params table
+      const paramRows = [
+        ["Symbol",          meta.symbol],
+        ["Interval",        meta.interval],
+        ["Candles Used",    meta.candles_used],
+        ["Best BackW",      params.best_backW],
+        ["Best ForW",       params.best_forW],
+        ["Threshold a",     fmt(params.threshold_a, 6)],
+        ["Threshold b",     fmt(params.threshold_b, 6)],
+        ["MC Mean Profit",  fmtK(monte_carlo.mean)],
+        ["MC Std Dev",      fmtK(monte_carlo.std)],
+        ["Elapsed",         meta.elapsed_sec + "s"],
+      ];
+      document.getElementById("params-table").innerHTML = paramRows.map(([k,v]) => `
+        <div class="flex justify-between border-b border-slate-700 pb-2">
+          <span class="text-slate-500">${k}</span>
+          <span class="font-mono text-slate-200">${v}</span>
+        </div>`).join("");
+
+      // Signal log
+      document.getElementById("signals-body").innerHTML = [...recent_signals].reverse().map(s => `
+        <tr>
+          <td class="py-2 pr-4 text-slate-400 text-xs font-mono">
+            ${new Date(s.time).toLocaleString()}
+          </td>
+          <td class="py-2 text-right font-mono text-slate-200">
+            $${Number(s.close).toLocaleString()}
+          </td>
+          <td class="py-2 text-right">
+            ${signalBadge(s.signal)}
+          </td>
+        </tr>`).join("");
+    }
+
+    load();
+  </script>
+</body>
+</html>
